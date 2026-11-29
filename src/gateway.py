@@ -296,7 +296,12 @@ async def handle_stream(body: dict, *, config: GatewayConfig, http_stream,
     problem like 400) passes the upstream's own response back, same as the
     non-streaming path, instead of a generic 503. Both the success and the
     passthrough replies carry the usual x-never429 debug headers, so the
-    caller can re-wrap the raw stream with them."""
+    caller can re-wrap the raw stream with them.
+
+    http_stream(url, headers, json_body, timeout) -> (status, headers, raw)
+    where headers are the upstream response headers (a 429's Retry-After is
+    honored, same as the non-streaming path) and raw is the live response
+    object the caller streams from."""
     if not isinstance(body.get("messages"), list):
         return Reply(400, _error_body("request needs a messages array", []),
                      {"content-type": "application/json"})
@@ -311,13 +316,22 @@ async def handle_stream(body: dict, *, config: GatewayConfig, http_stream,
 
         await _count_attempt(spec, usage)
         try:
-            status, raw = await http_stream(
+            result = await http_stream(
                 f"{spec.base_url}/chat/completions",
                 _headers(spec), _forward_body(body, spec.model), config.timeout)
         except Exception as exc:
             attempts.append({"provider": spec.display,
                              "outcome": f"error:{type(exc).__name__}"})
             continue
+
+        # Port migration shim: http_stream now returns (status, headers,
+        # raw); accept the old (status, raw) shape until the entry point and
+        # tests move, then drop this branch.
+        if len(result) == 2:
+            status, raw = result
+            resp_headers = {}
+        else:
+            status, resp_headers, raw = result
 
         if 200 <= status < 300:
             attempts.append({"provider": spec.display, "outcome": "ok"})
@@ -331,9 +345,8 @@ async def handle_stream(body: dict, *, config: GatewayConfig, http_stream,
 
         attempts.append({"provider": spec.display, "outcome": f"http_{status}"})
         if status == 429:
-            # Streaming keeps the fixed cooldown: the raw JS Response's
-            # headers are not part of the http_stream port contract.
-            await _start_cooldown(spec, config, usage)
+            await _start_cooldown(spec, config, usage,
+                                  retry_after=_retry_after_seconds(resp_headers))
         if status not in FAILOVER_STATUSES:
             # Client-side problem (bad request shape): hand the upstream's own
             # response back rather than blaming the whole chain with a 503.
