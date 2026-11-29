@@ -316,22 +316,13 @@ async def handle_stream(body: dict, *, config: GatewayConfig, http_stream,
 
         await _count_attempt(spec, usage)
         try:
-            result = await http_stream(
+            status, resp_headers, raw = await http_stream(
                 f"{spec.base_url}/chat/completions",
                 _headers(spec), _forward_body(body, spec.model), config.timeout)
         except Exception as exc:
             attempts.append({"provider": spec.display,
                              "outcome": f"error:{type(exc).__name__}"})
             continue
-
-        # Port migration shim: http_stream now returns (status, headers,
-        # raw); accept the old (status, raw) shape until the entry point and
-        # tests move, then drop this branch.
-        if len(result) == 2:
-            status, raw = result
-            resp_headers = {}
-        else:
-            status, resp_headers, raw = result
 
         if 200 <= status < 300:
             attempts.append({"provider": spec.display, "outcome": "ok"})
