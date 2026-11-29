@@ -105,8 +105,10 @@ async def http_post(url, headers, json_body, timeout):
 
 
 async def http_stream(url, headers, json_body, timeout):
-    """Open a streaming upstream via the JS fetch API and hand back the raw
-    Response object so entry.py can return it without buffering tokens."""
+    """Open a streaming upstream via the JS fetch API and hand back
+    (status, response headers, raw Response) so entry.py can return the raw
+    object without buffering tokens and the gateway can read a 429's
+    Retry-After."""
     init = {
         "method": "POST",
         "headers": headers,
@@ -118,7 +120,7 @@ async def http_stream(url, headers, json_body, timeout):
     except Exception:
         pass  # older runtimes: no abort support, stream without timeout
     resp = await js_fetch(url, to_js(init))
-    return int(resp.status), resp
+    return int(resp.status), dict(Object.fromEntries(resp.headers).to_py()), resp
 
 
 def _today():
