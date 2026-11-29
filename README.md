@@ -96,7 +96,7 @@ x-never429-attempts: groq:http_429,gemini:ok
 x-never429-cache: miss
 ```
 
-A key that answers `429` is benched for `COOLDOWN_SECONDS` (default 60), so the next request goes straight to the next key instead of paying for the same rate-limit twice - the attempt log shows it as `skipped_cooldown`. When the 429 carries a `Retry-After` header (delta-seconds or HTTP-date), that hint wins over `COOLDOWN_SECONDS`, capped at one hour; a `Retry-After: 0` records no cooldown at all. The streaming path always uses the fixed cooldown, because the raw upstream response's headers stay on the JS side of the Worker. Cooldowns are per key (`groq#1` cooling down never benches `groq#2`), live in the same KV namespace as the usage counters, and simply don't happen when no KV is bound.
+A key that answers `429` is benched for `COOLDOWN_SECONDS` (default 60), so the next request goes straight to the next key instead of paying for the same rate-limit twice - the attempt log shows it as `skipped_cooldown`. When the 429 carries a `Retry-After` header (delta-seconds or HTTP-date), that hint wins over `COOLDOWN_SECONDS`, capped at one hour; a `Retry-After: 0` records no cooldown at all. The streaming path honors `Retry-After` the same way - the Worker hands the upstream response headers back with the raw stream. Cooldowns are per key (`groq#1` cooling down never benches `groq#2`), live in the same KV namespace as the usage counters, and simply don't happen when no KV is bound.
 
 If the whole chain is down you get one honest `503` listing every attempt and why it failed - no silent hangs.
 
@@ -117,7 +117,7 @@ Core logic (`src/gateway.py`, `src/config.py`) is pure Python with zero Cloudfla
 
 ```sh
 pip install pytest httpx
-python -m pytest tests/ -q     # 54 tests
+python -m pytest tests/ -q     # 56 tests
 ```
 
 `docs/demo-script.md` shows how to record a real failover demo with the included mock server, no API keys needed.
