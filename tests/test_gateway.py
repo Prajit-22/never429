@@ -199,8 +199,8 @@ def test_streaming_fails_over_before_tokens_flow():
 
     async def http_stream(url, headers, json_body, timeout):
         if "groq" in url:
-            return 429, None
-        return 200, "RAW-STREAM-HANDLE"
+            return 429, {}, None
+        return 200, {}, "RAW-STREAM-HANDLE"
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -213,7 +213,7 @@ def test_streaming_all_fail_is_503():
     cfg = make_config(names=("groq",))
 
     async def http_stream(url, headers, json_body, timeout):
-        return 429, None
+        return 429, {}, None
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -342,7 +342,7 @@ def test_streaming_client_error_passes_upstream_response_through():
     cfg = make_config(names=("groq", "gemini"))
 
     async def http_stream(url, headers, json_body, timeout):
-        return 400, "RAW-ERROR-HANDLE"
+        return 400, {}, "RAW-ERROR-HANDLE"
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -366,7 +366,7 @@ def test_streaming_success_carries_debug_headers():
     cfg = make_config(names=("groq",))
 
     async def http_stream(url, headers, json_body, timeout):
-        return 200, "RAW-STREAM-HANDLE"
+        return 200, {}, "RAW-STREAM-HANDLE"
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -380,8 +380,8 @@ def test_streaming_failover_headers_name_the_winner():
 
     async def http_stream(url, headers, json_body, timeout):
         if "groq" in url:
-            return 429, None
-        return 200, "RAW-STREAM-HANDLE"
+            return 429, {}, None
+        return 200, {}, "RAW-STREAM-HANDLE"
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -393,7 +393,7 @@ def test_streaming_passthrough_carries_attempts_header():
     cfg = make_config(names=("groq", "gemini"))
 
     async def http_stream(url, headers, json_body, timeout):
-        return 400, "RAW-ERROR-HANDLE"
+        return 400, {}, "RAW-ERROR-HANDLE"
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -405,7 +405,7 @@ def test_streaming_503_carries_attempts_header():
     cfg = make_config(names=("groq",))
 
     async def http_stream(url, headers, json_body, timeout):
-        return 429, None
+        return 429, {}, None
 
     reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream))
@@ -516,8 +516,8 @@ def test_streaming_429_starts_cooldown():
     async def http_stream(url, headers, json_body, timeout):
         if "groq" in url:
             calls["groq"] += 1
-            return 429, None
-        return 200, "RAW-STREAM-HANDLE"
+            return 429, {}, None
+        return 200, {}, "RAW-STREAM-HANDLE"
 
     first = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
                                  http_stream=http_stream, usage=usage))
@@ -707,3 +707,38 @@ def test_budget_report_remaining_is_floored_at_zero():
 def test_budget_report_degrades_without_kv():
     report = run(gw.budget_report(["groq"], {"groq": 5}, None))
     assert report == {"groq": {"cap": 5, "used": None, "remaining": None}}
+
+
+def test_streaming_429_honors_retry_after():
+    # The streaming path reads the same Retry-After the non-streaming path
+    # does: the upstream's hint (120s) wins over the 60s config default.
+    cfg = make_config(names=("groq", "gemini"))
+    usage = FakeUsage()
+
+    async def http_stream(url, headers, json_body, timeout):
+        if "groq" in url:
+            return 429, {"retry-after": "120"}, None
+        return 200, {}, "RAW-STREAM-HANDLE"
+
+    reply = run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
+                                 http_stream=http_stream, usage=usage))
+    assert reply.status == 200
+    cooldown_puts = [p for p in usage.puts if p[0].startswith("cooldown:")]
+    assert len(cooldown_puts) == 1
+    assert cooldown_puts[0][2] == 120
+
+
+def test_streaming_429_without_retry_after_keeps_config_ttl():
+    cfg = make_config(names=("groq", "gemini"))
+    usage = FakeUsage()
+
+    async def http_stream(url, headers, json_body, timeout):
+        if "groq" in url:
+            return 429, {}, None
+        return 200, {}, "RAW-STREAM-HANDLE"
+
+    run(gw.handle_stream({**BODY, "stream": True}, config=cfg,
+                         http_stream=http_stream, usage=usage))
+    cooldown_puts = [p for p in usage.puts if p[0].startswith("cooldown:")]
+    assert len(cooldown_puts) == 1
+    assert cooldown_puts[0][2] == cfg.cooldown_seconds
